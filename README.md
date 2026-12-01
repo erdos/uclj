@@ -20,7 +20,7 @@ Download the binary from the [Release page](https://github.com/erdos/uclj/releas
 
 ### Build
 
-You can also build the binary yourself. You will need [Leiningen](https://leiningen.org/) and [GraalVM](https://www.graalvm.org/downloads/) to build the application. Set the `GRAALVM_HOME` environment variable and run the `build-graal.sh` script.
+You can also build the binary yourself. You will need [Clojure CLI](https://clojure.org/guides/install_clojure) and [GraalVM](https://www.graalvm.org/downloads/) to build the application. Set the `GRAALVM_HOME` environment variable and run the `build-graal.sh` script.
 
 ## License
 

@@ -15,7 +15,7 @@ $NATIVE_IMAGE --version
 JARFILE=`ls target/uclj*-standalone.jar`
 
 if [ ! -f "$JARFILE" ]; then
-    lein uberjar
+    clojure -T:build uberjar
 else
     echo "Jar file already exists!"
 fi

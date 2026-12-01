@@ -5,19 +5,16 @@ RUN microdnf --enablerepo=ol10_codeready_builder \
         install -y curl gcc glibc-devel glibc-static zlib-devel \
     && microdnf clean all
 
-# Install Leiningen
-RUN curl -fsSL \
-    https://raw.githubusercontent.com/technomancy/leiningen/stable/bin/lein \
-    -o /usr/local/bin/lein \
-    && chmod +x /usr/local/bin/lein
-
-ENV LEIN_ROOT=1
+# Install Clojure CLI
+RUN curl -fsSL https://download.clojure.org/install/linux-install.sh -o /tmp/clj-install.sh \
+    && bash /tmp/clj-install.sh \
+    && rm /tmp/clj-install.sh
 
 WORKDIR /app
 COPY . .
 
 RUN java -version && native-image --version
-RUN lein test && lein uberjar
+RUN clojure -T:build javac && clojure -M:test && clojure -T:build uberjar
 
 RUN native-image \
     -Os \

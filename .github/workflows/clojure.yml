@@ -14,16 +14,19 @@ jobs:
     - uses: actions/cache@v1
       with:
         path: ~/.m2/repository
-        key: ${{ runner.os }}-maven-${{ hashFiles('**/project.clj') }}
+        key: ${{ runner.os }}-maven-${{ hashFiles('**/deps.edn') }}
         restore-keys: |
           ${{ runner.os }}-maven-
-    - run: lein compile
+    - uses: DeLaGuardo/setup-clojure@13.2
+      with:
+        cli: latest
+    - run: clojure -T:build javac
     - name: Run unit tests
-      run: lein test
+      run: clojure -M:test
     - name: Run standard clojure tests
-      run: lein run test/clojure_core_test.clj --test
+      run: clojure -M:run test/clojure_core_test.clj --test
     - name: Build JAR
-      run: lein uberjar
+      run: clojure -T:build uberjar
     - name: Run jar tests
       run: java -jar target/uclj-*-standalone.jar test/clojure_core_test.clj --test
     - name: Upload JAR file
