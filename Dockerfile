@@ -1,4 +1,3 @@
-
 # Stage 1: Build
 FROM ghcr.io/graalvm/native-image-community:25i4 AS builder
 
@@ -6,7 +5,7 @@ RUN microdnf --enablerepo=ol10_codeready_builder \
         install -y curl gcc glibc-devel glibc-static zlib-devel \
     && microdnf clean all
 
-    # Install Leiningen
+# Install Leiningen
 RUN curl -fsSL \
     https://raw.githubusercontent.com/technomancy/leiningen/stable/bin/lein \
     -o /usr/local/bin/lein \
@@ -21,6 +20,7 @@ RUN java -version && native-image --version
 RUN lein test && lein uberjar
 
 RUN native-image \
+    -Os \
     --no-fallback \
     -H:ReflectionConfigurationFiles=reflectconfig \
     --initialize-at-build-time \
@@ -28,15 +28,19 @@ RUN native-image \
     -jar target/uclj-*-standalone.jar \
     uclj
 
-# Stage 2: Runtime
-FROM debian:bookworm-slim
+RUN cp -L /usr/lib64/libz.so.1 /libz.so.1
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-       ca-certificates zlib1g \
-    && rm -rf /var/lib/apt/lists/*
+# Stage 2: Compress binary with UPX
+FROM alpine:latest AS compressor
+RUN apk add --no-cache upx
+COPY --from=builder /app/uclj /uclj
+RUN upx --best /uclj
 
-COPY --from=builder /app/uclj /usr/local/bin/uclj
+# Stage 3: Minimal Distroless Runtime
+FROM gcr.io/distroless/base-debian12
+
+COPY --from=builder /libz.so.1 /lib/x86_64-linux-gnu/libz.so.1
+COPY --from=compressor /uclj /usr/local/bin/uclj
 
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/uclj"]
