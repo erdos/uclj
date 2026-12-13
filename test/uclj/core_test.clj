@@ -239,3 +239,16 @@
     (evaluator '(declare ^:dynamic *testvar3*))
     (is (= :a (evaluator '(let [f (binding [*testvar3* :a] (bound-fn [] *testvar3*))]
                             (f)))))))
+
+(deftest test-constant-collections
+  (is (true? (evaluator '(letfn [(f [] {:a 1})] (identical? (f) (f))))))
+  (is (true? (evaluator '(letfn [(f [] {:a 'b})] (identical? (f) (f))))))
+  (is (true? (evaluator '(letfn [(f [] {:a {:b [1 2 #{3}]}})] (identical? (f) (f))))))
+  (is (true? (evaluator '(letfn [(f [] [1 2])] (identical? (f) (f))))))
+  (is (true? (evaluator '(letfn [(f [] #{1 2})] (identical? (f) (f))))))
+  (is (true? (evaluator '(letfn [(f [] {})] (identical? (f) (f))))))
+  (is (false? (evaluator '(letfn [(f [] ^{:m 1} {:a 1})] (identical? (f) (f))))))
+  (is (= [{:a 1} {:a 2}]
+         (evaluator '(let [a (atom 0)]
+                       (letfn [(f [] {:a (swap! a inc)})]
+                         [(f) (f)]))))))

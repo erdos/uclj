@@ -198,7 +198,10 @@
   Character                      (evalme [t _] t)
   String                         (evalme [t _] t)
   java.util.regex.Pattern        (evalme [t _] t)
-  clojure.lang.Keyword           (evalme [t _] t))
+  clojure.lang.Keyword           (evalme [t _] t)
+  clojure.lang.IPersistentMap    (evalme [t _] t)
+  clojure.lang.IPersistentVector (evalme [t _] t)
+  clojure.lang.IPersistentSet    (evalme [t _] t))
 
 (def ^java.util.Map exception-stack (java.util.Collections/synchronizedMap (new java.util.WeakHashMap)))
 
@@ -330,7 +333,7 @@
             ;; else
             (gen-eval-node (apply (evalme f &b) (for [e args] (evalme e &b))))))))))
 
-(defmethod seq->eval-node 'quote seq-eval-quote [_ _ [_ quoted]] (gen-eval-node quoted))
+(defmethod seq->eval-node 'quote seq-eval-quote [_ _ [_ quoted]] (gen-eval-node {::constant? true} quoted))
 
 (defmethod seq->eval-node 'if seq-eval-if [&a recur-indices [_ condition then else]]
   (let [condition (->eval-node &a recur-indices condition)
@@ -683,12 +686,32 @@
           (let [cls (resolve expr)] (gen-eval-node cls))
           (throw (ex-info (str "Cannot resolve symbol! " expr) {:symbol expr})))))))
 
+(defn- constant-node? [node]
+  (or (nil? node)
+      (number? node)
+      (boolean? node)
+      (char? node)
+      (string? node)
+      (instance? java.util.regex.Pattern node)
+      (keyword? node)
+      (map? node)
+      (set? node)
+      (vector? node)
+      (::constant? (meta node))))
+
 (defn- coll->eval-node [fmap sym->iden expr]
   (let [elem-nodes (into [] (fmap (partial ->eval-node sym->iden nil)) expr)
-        init       (empty expr)]
-    (if-let [meta-node (->eval-node sym->iden nil (::meta-exp (meta expr)))]
+        init       (empty expr)
+        meta-node  (->eval-node sym->iden nil (::meta-exp (meta expr)))]
+    (cond
+      meta-node
       (gen-eval-node (with-meta (into init (fmap #(evalme % &b)) elem-nodes)
                                 (evalme meta-node &b)))
+
+      (every? constant-node? (if (map? expr) (mapcat identity elem-nodes) elem-nodes))
+      (into init (fmap #(evalme % nil)) elem-nodes)
+
+      :else
       (gen-eval-node (into init (fmap #(evalme % &b)) elem-nodes)))))
 
 (defn ->eval-node [sym->iden recur-indices expr]
