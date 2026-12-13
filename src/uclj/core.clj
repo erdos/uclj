@@ -430,47 +430,39 @@
 
 (def ^:private kvs-seq (repeatedly #(vector (gensym "k") (gensym "v"))))
 
+(defn- eval-fn-body [err-meta body-node invocation-array]
+  (with-err-report err-meta
+    (loop []
+      (let [result (evalme body-node invocation-array)]
+        (if (identical? ::recur result) (recur) result)))))
+
 ;; max-arity: [0-20)
 (defmacro ^:private make-fn-body-upto-arity [max-arity fname symbol-used new-idx->old-idx arity->body-node arity->symbols-introduced]
-  (assert (integer? max-arity))
-  (assert (symbol? symbol-used))
-  `(let [~'enclosed-array-size                                                  (int (if ~fname (inc (count ~symbol-used)) (count ~symbol-used)))
-         body-vararg#                                                           (:variadic ~arity->body-node)
-         body-vararg-symbols#                                                   (:variadic ~arity->symbols-introduced)
-         ~'err-meta                                                             {:fn (or ~fname "fn$anonymous") :ns *ns*}
-         [~@(for [i (range (inc max-arity))] (symbol (str 'body i)))]           (map ~arity->body-node (range))
-         [~@(for [i (range (inc max-arity))] (symbol (str 'body i '-symbols)))] (map ~arity->symbols-introduced (range))]
-    (gen-eval-node
-        ;; the enclosed-array contains enclosed context
-        (let [~'enclosed-array (object-array ~'enclosed-array-size)]
-          (reduce-kv (fn [_# new-idx# old-idx#] (aset ~'enclosed-array new-idx# (aget ~'&b old-idx#))) nil ~new-idx->old-idx)
-          (doto (fn ~@(for [i (range (inc max-arity))
-                            :let [arg-symbols (repeatedly i gensym)]]
-                        (list (vec arg-symbols)
-                              `(assert ~(symbol (str 'body i '-symbols)) "Called with too many parameters!")
-                              `(let [~'invocation-array (java.util.Arrays/copyOf
-                                                          ~'enclosed-array (+ (count ~(symbol (str 'body i '-symbols))) ~'enclosed-array-size))]
-                                  ~@(for [j (range i)]
-                                      (list 'aset 'invocation-array (list '+ j 'enclosed-array-size) (nth arg-symbols j)))
-                                    (with-err-report ~'err-meta
-                                      (loop []
-                                        (let [result# (evalme ~(symbol (str 'body i)) ~'invocation-array)]
-                                          (if (identical? ::recur result#)
-                                            (recur)
-                                            result#)))))))
-                   ([~@(for [i (range max-arity)] (symbol (str 'arg- i))) ~'& arg-rest#]
-                       (assert body-vararg-symbols# "Called with too many parameters!")
-                       (let [~'invocation-array (java.util.Arrays/copyOf ~'enclosed-array (+ (count body-vararg-symbols#) ~'enclosed-array-size))]
-                          ~@(for [j (range (+ max-arity))]
-                              (list 'aset 'invocation-array (list '+ j 'enclosed-array-size) (symbol (str 'arg- j))))
-                            (aset ~'invocation-array (+ ~max-arity ~'enclosed-array-size) arg-rest#)
-                            (with-err-report ~'err-meta
-                              (loop []
-                                (let [result# (evalme body-vararg# ~'invocation-array)]
-                                  (if (identical? ::recur result#)
-                                    (recur)
-                                    result#)))))))
-            (cond->> ~fname (aset #^objects ~'enclosed-array (dec ~'enclosed-array-size))))))))
+  (assert (and (integer? max-arity) (symbol? symbol-used)))
+  (let [arities     (range (inc max-arity))
+        body-syms   (mapv #(gensym (str "body" %)) arities)
+        sym-syms    (mapv #(gensym (str "syms" %)) arities)
+        [body-vararg body-vararg-syms rest-arg inv] (repeatedly 4 gensym)
+        make-arity  (fn [params set-args body-sym syms-sym]
+                      `(~params
+                        (assert ~syms-sym "Called with too many parameters!")
+                        (let [~inv (java.util.Arrays/copyOf ~'enclosed-array (+ (count ~syms-sym) ~'enclosed-array-size))]
+                          ~@(map-indexed (fn [j arg] `(aset ~inv (+ ~j ~'enclosed-array-size) ~arg)) set-args)
+                          (eval-fn-body ~'err-meta ~body-sym ~inv))))
+        vararg-args (vec (repeatedly max-arity gensym))]
+    `(let [~'enclosed-array-size (int (if ~fname (inc (count ~symbol-used)) (count ~symbol-used)))
+           ~body-vararg          (:variadic ~arity->body-node)
+           ~body-vararg-syms     (:variadic ~arity->symbols-introduced)
+           ~'err-meta            {:fn (or ~fname "fn$anonymous") :ns *ns*}
+           ~body-syms            (map ~arity->body-node (range))
+           ~sym-syms             (map ~arity->symbols-introduced (range))]
+       (gen-eval-node
+         (let [~'enclosed-array (object-array ~'enclosed-array-size)]
+           (reduce-kv (fn [_# new-idx# old-idx#] (aset ~'enclosed-array new-idx# (aget ~'&b old-idx#))) nil ~new-idx->old-idx)
+           (doto (fn ~@(for [i arities :let [args (vec (repeatedly i gensym))]]
+                         (make-arity args args (body-syms i) (sym-syms i)))
+                     ~(make-arity (conj vararg-args '& rest-arg) (conj vararg-args rest-arg) body-vararg body-vararg-syms))
+             (cond->> ~fname (aset #^objects ~'enclosed-array (dec ~'enclosed-array-size)))))))))
 
 
 (defn- make-fn-body [fname symbol-used arity->body-node arity->symbols-introduced iden->idx vararg-arity]
