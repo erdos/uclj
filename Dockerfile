@@ -2,7 +2,7 @@
 FROM ghcr.io/graalvm/native-image-community:25i4 AS builder
 
 RUN microdnf --enablerepo=ol10_codeready_builder \
-        install -y curl gcc glibc-devel glibc-static zlib-devel \
+        install -y curl gcc git glibc-devel glibc-static zlib-devel \
     && microdnf clean all
 
 # Install Clojure CLI
