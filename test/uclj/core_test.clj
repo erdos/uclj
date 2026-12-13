@@ -22,11 +22,11 @@
     (is (= 4 (evaluator '(let [inc dec] (inc 5))))))
 
   (testing "let forms with many bindings"
-    (template [varnames (repeatedly gensym)]
-       (do ~@(for [i (range 0 100 5)]
-               `(is (= (reduce + (range ~i))
-                       (evaluator '(let [~@(interleave varnames (range i))]
-                                     (+ ~@(take i varnames)))))))))))
+    #eval `(do ~@(let [varnames (repeatedly gensym)]
+               (for [i (range 0 100 5)]
+                 `(is (= (reduce + (range ~i))
+                         (evaluator '(let [~@(interleave varnames (range i))]
+                                       (+ ~@(take i varnames)))))))))))
 
 (deftest test-eval-sym
   (testing "taking value of macro"

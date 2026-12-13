@@ -36,28 +36,6 @@
 
 (run! require namespaces-to-require)
 
-(def ^:dynamic *template-vars* {})
-(defn- template* [bindings expr]
-  (assert (vector? bindings))
-  (letfn [(unroll [expr] (cond (seq? expr) (unroll-seq expr)
-                              (vector? expr) [(vec (mapcat unroll expr))]
-                              :else [expr]))
-          (evaling [expr]
-            (eval `(let [~@(mapcat seq (for [[k] *template-vars*] [k `(*template-vars* '~k)]))] ~expr)))
-          (unroll-seq [[t s :as expr]]
-            (cond ('#{clojure.core/unquote-splicing} t) (evaling s)
-                  ('#{clojure.core/unquote} t)          [(evaling s)]
-                  :else                                 [(doall (mapcat unroll expr))]))]
-    (binding [*template-vars* (eval `(let [~@bindings] ~(into {} (for [s (flatten (take-nth 2 bindings))] [(list 'quote s) s]))))]
-      (first (unroll expr)))))
-
-;; Works like an inlined defmacro call: The expression in (template) calls will be the result of the macro expansion.
-;; You can include unquoted (ie.:  ~() and ~@() ) forms in the expression so the evaluation result will be substituted
-;; in their place. Optionally, a binding vector can be given as a first argument, this will bind values to symbols that
-;; can be used when evaluating unquoted subexpressions.
-(defmacro template
-  ([vars expr] (template* vars expr))
-  ([expr] (template* [] expr)))
 
 ;; Maps f over all elements of coll. Does not change type of collection.
 (defn- map-coll [f coll]
@@ -289,30 +267,29 @@
 
 ;; invocation of core functions is inlined for all arities
 (def clojure-core-inlined-fns
-  (template
-   (hash-map
-    ~@(mapcat seq
-              (for [ns    namespaces-to-require
-                    :let  [ns (if (vector? ns) (first ns) ns)]
-                    v     (vals (ns-publics ns))
-                    :when (not (#{#'clojure.core/aget #'clojure.core/aclone ;; suppress reflection warning
-                                  #'clojure.core/alength #'clojure.core/aset} v))
-                    :when (not (@custom-var-impls v))
-                    :when (not (:macro (meta v)))
-                    :let [arglists (var->arglists v)
-                          +meta    (gensym)] ;; symbol will reference metadata of original form
-                    :when arglists]
-                [v (list* 'fn*
-                           (symbol (str (name (symbol v)) "-inlined"))
-                           (for [args arglists]
-                             (if (= 'variadic (last args))
-                               ;; TODO: also add to variadic calls!
-                               (list (vec (cons +meta args)) (list 'gen-eval-node (concat ['clojure.core/apply (symbol v)]
-                                                                             (for [a (butlast (butlast args))] (list 'evalme a '&b))
-                                                                             [(list 'clojure.core/for [(last args) (last args)] (list 'evalme (last args) '&b))])))
-                               (list (vec (cons +meta args)) (list 'gen-eval-node 
-                                                      (gen-let-form (for [a args] (list 'evalme a '&b))
-                                                                    (fn [& arg-forms] (list 'with-err-report +meta (list* (symbol v) arg-forms)))))))))])))))
+  #eval `(hash-map
+          ~@(mapcat seq
+                    (for [ns    namespaces-to-require
+                          :let  [ns (if (vector? ns) (first ns) ns)]
+                          v     (vals (ns-publics ns))
+                          :when (not (#{#'clojure.core/aget #'clojure.core/aclone ;; suppress reflection warning
+                                        #'clojure.core/alength #'clojure.core/aset} v))
+                          :when (not (@custom-var-impls v))
+                          :when (not (:macro (meta v)))
+                          :let [arglists (var->arglists v)
+                                +meta    (gensym)] ;; symbol will reference metadata of original form
+                          :when arglists]
+                      [v (list* 'fn*
+                                (symbol (str (name (symbol v)) "-inlined"))
+                                (for [args arglists]
+                                  (if (= 'variadic (last args))
+                                    ;; TODO: also add to variadic calls!
+                                    (list (vec (cons +meta args)) (list 'gen-eval-node (concat ['clojure.core/apply (symbol v)]
+                                                                                               (for [a (butlast (butlast args))] (list 'evalme a '&b))
+                                                                                               [(list 'clojure.core/for [(last args) (last args)] (list 'evalme (last args) '&b))])))
+                                    (list (vec (cons +meta args)) (list 'gen-eval-node
+                                                                        (gen-let-form (for [a args] (list 'evalme a '&b))
+                                                                                      (fn [& arg-forms] (list 'with-err-report +meta (list* (symbol v) arg-forms)))))))))]))))
 
 (defmethod seq->eval-node ::default seq-eval-call [&a _ s]
   (if (empty? s)
@@ -324,14 +301,14 @@
       (dorun args)
       (if-let [call-factory (clojure-core-inlined-fns (::var (meta f)))]
         (apply call-factory form-meta args)
-        (template [a-symbol #(symbol (str 'a %))]
-          (case (count args)
-            ~@(mapcat seq (for [i (range 16)]
-                            [i (list 'gen-eval-node
-                                     (gen-let-form (cons (with-meta '(evalme f &b) {:tag 'clojure.lang.IFn}) (for [j (range 1 (inc i))] (list 'evalme (a-symbol j) '&b)))
-                                                   (fn [f & as] (list 'with-err-report 'form-meta (list* '.invoke f as)))))]))
-            ;; else
-            (gen-eval-node (apply (evalme f &b) (for [e args] (evalme e &b))))))))))
+        #eval `(case (count ~'args)
+                 ~@(let [a-symbol #(symbol (str 'a %))]
+                     (mapcat seq (for [i (range 16)]
+                                   [i (list 'gen-eval-node
+                                            (gen-let-form (cons (with-meta '(evalme f &b) {:tag 'clojure.lang.IFn}) (for [j (range 1 (inc i))] (list 'evalme (a-symbol j) '&b)))
+                                                          (fn [f & as] (list 'with-err-report 'form-meta (list* '.invoke f as)))))])))
+                 ;; else
+                 (gen-eval-node (apply (evalme ~'f ~'&b) (for [e# ~'args] (evalme e# ~'&b)))))))))
 
 (defmethod seq->eval-node 'quote seq-eval-quote [_ _ [_ quoted]] (gen-eval-node {::constant? true} quoted))
 
@@ -389,20 +366,20 @@
   (let [bodies (concat (map (partial ->eval-node iden->idx nil) (butlast bodies))
                        (list (->eval-node iden->idx recur-indices (last bodies))))
         [b1 b2 b3 b4 b5 b6 b7 b8 b9] bodies]
-    (template [b-symbol #(symbol (str 'b %))]
-     (case (count bodies)
-       0 nil
-       1 (first bodies)
-       ~@(mapcat seq
-                 (for [i (range 2 10)]
-                   [i (list 'gen-eval-node
-                             (list* 'do (for [j (range 1 (inc i))]
-                                          (list 'evalme (b-symbol j) '&b))))]))
-       ;; else
-       (let [butlast-body (doall (butlast bodies))
-             last-body    (last bodies)]
-         (gen-eval-node (do (doseq [x butlast-body] (evalme x &b))
-                            (evalme last-body &b))))))))
+    #eval `(case (count ~'bodies)
+             0 nil
+             1 (first ~'bodies)
+             ~@(let [b-symbol #(symbol (str 'b %))]
+                 (mapcat seq
+                         (for [i (range 2 10)]
+                           [i (list 'gen-eval-node
+                                    (list* 'do (for [j (range 1 (inc i))]
+                                                 (list 'evalme (b-symbol j) '&b))))])))
+             ;; else
+             (let [butlast-body# (doall (butlast ~'bodies))
+                   last-body#    (last ~'bodies)]
+               (gen-eval-node (do (doseq [x# butlast-body#] (evalme x# ~'&b))
+                                  (evalme last-body# ~'&b)))))))
 
 
   ;; resolve class by name. put it in namespace. return class object
@@ -467,10 +444,9 @@
 
 (defn- make-fn-body [fname symbol-used arity->body-node arity->symbols-introduced iden->idx vararg-arity]
   (let [new-idx->old-idx (not-empty (mapv iden->idx symbol-used))]
-    (template
-      (case (int (apply max (or vararg-arity 0) (keys (dissoc arity->body-node :variadic))))
-        ~@(mapcat seq (for [i (range 19)]
-                         [i (list 'do (list 'make-fn-body-upto-arity i 'fname 'symbol-used 'new-idx->old-idx 'arity->body-node 'arity->symbols-introduced))]))))))
+    #eval `(case (int (apply max (or ~'vararg-arity 0) (keys (dissoc ~'arity->body-node :variadic))))
+             ~@(mapcat seq (for [i (range 19)]
+                             [i (list 'do (list 'make-fn-body-upto-arity i 'fname 'symbol-used 'new-idx->old-idx 'arity->body-node 'arity->symbols-introduced))])))))
 
 (defmethod seq->eval-node 'fn* seq-eval-fn [iden->idx recur-indices form]
   (assert (meta form))
@@ -511,21 +487,21 @@
                         (vec (drop (* 2 max-let-bindings) bindings))
                         bodies)))
     :else
-    (template [idx-symbols  (mapv #(symbol (str 'idx- %)) (range max-let-bindings))
-               node-symbols (mapv #(symbol (str 'node- %)) (range max-let-bindings))]
-      (let [[~@(map vector idx-symbols node-symbols)]
-            (for [[k v] (partition 2 bindings)]
-              [(int (iden->idx (::symbol-identity (meta k))))
-              (->eval-node iden->idx nil v)])
-            body-node (seq->eval-node iden->idx recur-indices (list* 'do bodies))]
-        (case (count bindings)
-          ~@(mapcat seq
-                    (for [i (range (inc max-let-bindings))]
-                      [(* 2 i)
-                        `(gen-eval-node
-                          (do ~@(for [i (range i)]
-                                  `(aset ~'&b ~(idx-symbols i) (evalme ~(node-symbols i) ~'&b )))
-                              (evalme ~'body-node ~'&b)))])))))))
+    #eval `(let [[~@(for [i (range max-let-bindings)] [(symbol (str 'idx- i)) (symbol (str 'node- i))])]
+                 (for [[k# v#] (partition 2 ~'bindings)]
+                   [(int (~'iden->idx (::symbol-identity (meta k#))))
+                    (->eval-node ~'iden->idx nil v#)])
+                 ~'body-node (seq->eval-node ~'iden->idx ~'recur-indices (list* 'do ~'bodies))]
+             (case (count ~'bindings)
+               ~@(let [idx-symbols  (mapv #(symbol (str 'idx- %)) (range max-let-bindings))
+                       node-symbols (mapv #(symbol (str 'node- %)) (range max-let-bindings))]
+                   (mapcat seq
+                           (for [i (range (inc max-let-bindings))]
+                             [(* 2 i)
+                              `(gen-eval-node
+                                (do ~@(for [i (range i)]
+                                        `(aset ~'&b ~(idx-symbols i) (evalme ~(node-symbols i) ~'&b)))
+                                    (evalme ~'body-node ~'&b)))])))))))
 
 (def ^:const max-loop-bindings 24)
 (defmethod seq->eval-node 'loop* seq-eval-loop [iden->idx _ [_ bindings & bodies :as def]]
@@ -535,22 +511,22 @@
   (let [bindings-nodes                  (for [[_ v] (partition 2 bindings)] (->eval-node iden->idx nil v))
         recur-indices                   (mapv iden->idx (::symbol-loop (meta def)))
         body-node                       (seq->eval-node iden->idx recur-indices (list* 'do bodies))]
-    (template [idx-symbols  (mapv #(symbol (str 'idx %)) (range max-loop-bindings))
-               node-symbols (mapv #(symbol (str 'node %)) (range max-loop-bindings))]
-      (case (count bindings)
-        ~@(mapcat seq
-                  (for [i (range (inc max-loop-bindings))]
-                    [(* 2 i)
-                     `(let [[~@(take i node-symbols)] ~'bindings-nodes
-                            [~@(take i idx-symbols)]  ~'recur-indices]
-                        (gen-eval-node
-                         (do ~@(for [i (range i)]
-                                 `(aset ~'&b ~(idx-symbols i) (evalme ~(node-symbols i) ~'&b )))
-                             (loop []
-                               (let [result# (evalme ~'body-node ~'&b)]
-                                 (if (identical? ::recur result#)
-                                   (recur)
-                                   result#))))))]))))))
+    #eval `(case (count ~'bindings)
+             ~@(let [idx-symbols  (mapv #(symbol (str 'idx %)) (range max-loop-bindings))
+                     node-symbols (mapv #(symbol (str 'node %)) (range max-loop-bindings))]
+                 (mapcat seq
+                         (for [i (range (inc max-loop-bindings))]
+                           [(* 2 i)
+                            `(let [[~@(take i node-symbols)] ~'bindings-nodes
+                                   [~@(take i idx-symbols)]  ~'recur-indices]
+                               (gen-eval-node
+                                (do ~@(for [i (range i)]
+                                        `(aset ~'&b ~(idx-symbols i) (evalme ~(node-symbols i) ~'&b)))
+                                    (loop []
+                                      (let [result# (evalme ~'body-node ~'&b)]
+                                        (if (identical? ::recur result#)
+                                          (recur)
+                                          result#))))))]))))))
 
 (defmethod seq->eval-node 'new seq-eval-new [&a recur-indices [_ class-name & args]]
   (let [clz (symbol->class class-name)
@@ -570,18 +546,18 @@
     (throw (new UnsupportedOperationException "Can only recur from tail position")))
   (when-not (= (count recur-indices) (count values))
     (throw (new IllegalArgumentException (str "Mismatched argument count to recur, expected: " (count recur-indices) " args, got: " (count values)))))
-  (template [node-symbols  (for [i (range)] (symbol (str 'node- i)))
-             index-symbols (for [i (range)] (symbol (str 'index i)))]
-    (case (count ~'recur-indices)
-      ~@(mapcat seq
-          (for [i (range max-loop-bindings)]
-            [i
-             `(let [[~@(take i node-symbols)]  (map (partial ->eval-node ~'iden->idx nil) ~'values)
-                    [~@(take i index-symbols)] ~'recur-indices]
-                (gen-eval-node
-                 (let [~@(interleave (take i node-symbols) (for [n node-symbols] (list 'evalme n '&b)))]
-                   ~@(map (partial list 'aset '&b) (take i index-symbols) (take i node-symbols))
-                   ::recur)))])))))
+  #eval `(case (count ~'recur-indices)
+           ~@(let [node-symbols  (for [i (range)] (symbol (str 'node- i)))
+                   index-symbols (for [i (range)] (symbol (str 'index i)))]
+               (mapcat seq
+                       (for [i (range max-loop-bindings)]
+                         [i
+                          `(let [[~@(take i node-symbols)]  (map (partial ->eval-node ~'iden->idx nil) ~'values)
+                                 [~@(take i index-symbols)] ~'recur-indices]
+                             (gen-eval-node
+                              (let [~@(interleave (take i node-symbols) (for [n node-symbols] (list 'evalme n '&b)))]
+                                ~@(map (partial list 'aset '&b) (take i index-symbols) (take i node-symbols))
+                                ::recur)))])))))
 
 (defmethod seq->eval-node 'throw [&a _ [_ e :as form]]
   (assert (= 2 (count form)))
