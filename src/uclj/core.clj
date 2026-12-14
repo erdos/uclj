@@ -331,7 +331,7 @@
        var-object))))
 
 (defmethod seq->eval-node 'case* seq-eval-case
-  [&a recur-indices [_ value shift mask default-value imap switch-type mode skip-check :as form]]
+  [&a recur-indices [_ value shift mask default-value imap _switch-type _mode skip-check]]
   ;; (case* ~ge ~shift ~mask ~default ~imap ~switch-type :int)
   ;; switch-type: sparse vs compact
   ;; mode: ints hashes identity
@@ -360,7 +360,6 @@
                        (list (->eval-node iden->idx recur-indices (last bodies))))
         [b1 b2 b3 b4 b5 b6 b7 b8 b9] bodies]
     #eval `(case (count ~'bodies)
-             0 nil
              1 (first ~'bodies)
              ~@(let [b-symbol #(symbol (str 'b %))]
                  (mapcat seq
@@ -397,8 +396,6 @@
          (doseq [[_ node deliver _] promises]
            (deliver (evalme node &b)))
          (evalme body-node &b)))))
-
-(def ^:private kvs-seq (repeatedly #(vector (gensym "k") (gensym "v"))))
 
 (defn- eval-fn-body [err-meta body-node invocation-array]
   (with-err-report err-meta
@@ -577,7 +574,7 @@
 
 (defmethod seq->eval-node '. [&a _ [_ target field & args]]
   (let [[field args] (if (seq? field) [(first field) (next field)] [field args])]
-    (let [[arg1 arg2 arg3 :as args] (map (partial ->eval-node &a nil) args)]
+    (let [[arg1 arg2 :as args] (map (partial ->eval-node &a nil) args)]
       (if-let [target-class (cond (class? target) target
                                   (and (symbol? target) (class? (resolve target))) (resolve target))]
         ;; static invocation
@@ -632,7 +629,7 @@
     (gen-eval-node
      (try (evalme body-node &b)
           (catch Throwable t
-            (if-let [[_ idx node] (some (fn [[c v node :as item]] (when (instance? c t) item)) catch-clauses)]
+            (if-let [[_ idx node] (some (fn [[c :as item]] (when (instance? c t) item)) catch-clauses)]
               (do (aset #^objects &b idx t)
                   (evalme node &b))
               (throw t)))
@@ -860,7 +857,6 @@
 (alter-var-root #'stacktrace/print-stack-trace
   (fn [old-print-stack-trace]
     (fn print-stack-trace-2 [^Throwable tr & n]
-      (println :print-stack-trace)
       (if-let [st (first (reduce (fn [[xs ns fn] entry]
                                   (if (:ns entry)
                                     [xs (:ns entry) (:fn entry)]
