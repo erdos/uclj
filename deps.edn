@@ -1,19 +1,19 @@
 {:paths ["src" "classes"]
 
- :deps {org.clojure/clojure             {:mvn/version "1.12.6"}
-        org.clojure/core.async          {:mvn/version "1.5.644"}
-        org.clojure/core.cache          {:mvn/version "1.0.225"}
-        org.clojure/core.logic          {:mvn/version "1.0.0"}
-        org.clojure/core.memoize        {:mvn/version "1.0.253"}
-        org.clojure/data.priority-map   {:mvn/version "1.1.0"}
-        org.clojure/data.csv            {:mvn/version "1.0.0"}
-        org.clojure/data.json           {:mvn/version "2.4.0"}
-        org.clojure/data.xml            {:mvn/version "0.2.0-alpha6"}
-        org.clojure/spec.alpha          {:mvn/version "0.5.238"}
-        org.clojure/test.check          {:mvn/version "1.1.1"}
-        org.clojure/tools.cli           {:mvn/version "1.0.206"}
-        org.clojure/tools.trace         {:mvn/version "0.7.11"}
-        org.clojure/math.combinatorics  {:mvn/version "0.1.6"}}
+ :deps {org.clojure/clojure             {:mvn/version "1.12.8"}
+        org.clojure/core.async          {:mvn/version "1.9.865"}
+        org.clojure/core.cache          {:mvn/version "1.2.999"}
+        org.clojure/core.logic          {:mvn/version "1.1.1"}
+        org.clojure/core.memoize        {:mvn/version "1.2.281"}
+        org.clojure/data.priority-map   {:mvn/version "1.2.1"}
+        org.clojure/data.csv            {:mvn/version "1.1.1"}
+        org.clojure/data.json           {:mvn/version "2.5.2"}
+        org.clojure/data.xml            {:mvn/version "0.2.0-alpha11"}
+        org.clojure/spec.alpha          {:mvn/version "0.6.249"}
+        org.clojure/test.check          {:mvn/version "1.1.3"}
+        org.clojure/tools.cli           {:mvn/version "1.4.256"}
+        org.clojure/tools.trace         {:mvn/version "0.9.1"}
+        org.clojure/math.combinatorics  {:mvn/version "0.3.2"}}
 
  :deps/prep-lib {:alias  :build
                  :fn     javac
@@ -31,6 +31,6 @@
           :exec-fn     cognitect.test-runner.api/test}
 
   ;; clojure -T:build javac | uberjar | clean
-  :build {:deps       {org.clojure/clojure {:mvn/version "1.12.6"}
-                       io.github.clojure/tools.build {:mvn/version "0.10.10"}}
+  :build {:deps       {org.clojure/clojure {:mvn/version "1.12.8"}
+                       io.github.clojure/tools.build {:mvn/version "0.10.14"}}
           :ns-default build}}}
