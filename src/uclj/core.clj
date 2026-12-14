@@ -419,21 +419,33 @@
 (defn- frame-size [enclosed-array-size syms]
   (if syms (+ (count syms) enclosed-array-size) -1))
 
-;; max-arity: [0-20)
-(defmacro ^:private make-fn-body-upto-arity [max-arity fname symbol-used new-idx->old-idx arity->body-node arity->symbols-introduced]
+(defn- invoke-seq [fname ^objects enclosed arity->body-node arity->symbols required args]
+  (let [n (clojure.lang.RT/boundedLength (seq args) (apply max 20 (or required 0) (keys (dissoc arity->body-node :variadic))))
+        k (if (contains? arity->body-node n) n :variadic)
+        _ (when (and (= :variadic k) (not (and required (<= required n))))
+            (throw (clojure.lang.ArityException. n (str *ns* "/" (or fname "fn")))))
+        args (if (= :variadic k) (concat (take required args) [(seq (drop required args))]) args)
+        inv  (java.util.Arrays/copyOf enclosed (int (frame-size (alength enclosed) (arity->symbols k))))]
+    (doseq [[i a] (map-indexed vector args)]
+      (aset inv (+ (alength enclosed) i) a))
+    (eval-fn-body {:fn (or fname "fn$anonymous") :ns *ns*} (arity->body-node k) inv)))
+
+;; max-arity: [0-20]
+(defmacro ^:private make-fn-body-upto-arity [max-arity fname symbol-used new-idx->old-idx arity->body-node arity->symbols-introduced required]
   (assert (and (integer? max-arity) (symbol? symbol-used)))
   (let [arities     (range (inc max-arity))
         body-syms   (mapv #(gensym (str "body" %)) arities)
         size-syms   (mapv #(gensym (str "size" %)) arities)
         [body-vararg size-vararg inv] (repeatedly 3 gensym)
-        make-arity-body (fn [set-args body-sym size-sym]
-                          `(do (assert (not (neg? ~size-sym)) "Called with too many parameters!")
-                               (let [~inv (java.util.Arrays/copyOf ~'enclosed-array ~size-sym)]
+        make-arity-body (fn [set-args args-form body-sym size-sym]
+                          `(if (neg? ~size-sym)
+                             (invoke-seq ~'fname ~'enclosed-array ~arity->body-node ~arity->symbols-introduced ~required ~args-form)
+                             (let [~inv (java.util.Arrays/copyOf ~'enclosed-array ~size-sym)]
                                  ~@(map-indexed (fn [j arg] `(aset ~inv (+ ~j ~'enclosed-array-size) ~arg)) set-args)
                                  (eval-fn-body ~'err-meta ~body-sym ~inv))))]
     `(let [~'enclosed-array-size (int (if ~fname (inc (count ~symbol-used)) (count ~symbol-used)))
            ~body-vararg          (:variadic ~arity->body-node)
-           ~size-vararg          (int (frame-size ~'enclosed-array-size (:variadic ~arity->symbols-introduced)))
+           ~size-vararg          (int (if (= ~required ~max-arity) (frame-size ~'enclosed-array-size (:variadic ~arity->symbols-introduced)) -1))
            ~'err-meta            {:fn (or ~fname "fn$anonymous") :ns *ns*}
            ~body-syms            (map ~arity->body-node (range))
            ~size-syms            (map (fn [k#] (frame-size ~'enclosed-array-size (~arity->symbols-introduced k#))) (range))
@@ -441,16 +453,16 @@
        (gen-eval-node
          (let [~(with-meta 'enclosed-array {:tag 'objects}) (copy-enclosed! (object-array ~'enclosed-array-size) ~'&b ~new-idx->old-idx)]
            (doto ~(gen-fn-form max-arity
-                               (fn [ps] (make-arity-body ps (body-syms (count ps)) (size-syms (count ps))))
-                               (fn [as r] (make-arity-body (conj as r) body-vararg size-vararg)))
+                               (fn [ps] (make-arity-body ps `(list ~@ps) (body-syms (count ps)) (size-syms (count ps))))
+                               (fn [as r] (make-arity-body (conj as r) `(list* ~@as ~r) body-vararg size-vararg)))
              (cond->> ~fname (aset #^objects ~'enclosed-array (dec ~'enclosed-array-size)))))))))
 
 
 (defn- make-fn-body [fname symbol-used arity->body-node arity->symbols-introduced iden->idx vararg-arity]
   (let [new-idx->old-idx (int-array (map iden->idx symbol-used))]
-    #eval `(case (int (apply max (or ~'vararg-arity 0) (keys (dissoc ~'arity->body-node :variadic))))
-             ~@(mapcat seq (for [i (range 19)]
-                             [i (list 'do (list 'make-fn-body-upto-arity i 'fname 'symbol-used 'new-idx->old-idx 'arity->body-node 'arity->symbols-introduced))])))))
+    #eval `(case (int (min 20 (apply max (or ~'vararg-arity 0) (keys (dissoc ~'arity->body-node :variadic)))))
+             ~@(mapcat seq (for [i (range 21)]
+                             [i (list 'do (list 'make-fn-body-upto-arity i 'fname 'symbol-used 'new-idx->old-idx 'arity->body-node 'arity->symbols-introduced 'vararg-arity))])))))
 
 (defmethod seq->eval-node 'fn* seq-eval-fn [iden->idx recur-indices form]
   (assert (meta form))
