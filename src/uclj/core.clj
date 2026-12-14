@@ -165,21 +165,11 @@
          expanded)))
    {} exp))
 
-(defprotocol EvalNode
-  (evalme [this #^objects bindings]))
+(definterface EvalNode
+  (evalme [^"[Ljava.lang.Object;" bindings]))
 
-;; These types evaluate to themselves so it would be redundant wrap them in an reified EvalNode instance.
-(extend-protocol EvalNode
-  nil                            (evalme [_ _] nil)
-  Number                         (evalme [t _] t)
-  Boolean                        (evalme [t _] t)
-  Character                      (evalme [t _] t)
-  String                         (evalme [t _] t)
-  java.util.regex.Pattern        (evalme [t _] t)
-  clojure.lang.Keyword           (evalme [t _] t)
-  clojure.lang.IPersistentMap    (evalme [t _] t)
-  clojure.lang.IPersistentVector (evalme [t _] t)
-  clojure.lang.IPersistentSet    (evalme [t _] t))
+(defmacro evalme [node bindings]
+  (with-meta `(.evalme ~(vary-meta node assoc :tag `EvalNode) ~bindings) (meta &form)))
 
 (def ^java.util.Map exception-stack (java.util.Collections/synchronizedMap (new java.util.WeakHashMap)))
 
@@ -190,7 +180,6 @@
          (.compute exception-stack t# (reify java.util.function.BiFunction (apply [_# _# v#] (cons loc# v#)))))
        (throw t#))))
 
-;; TODO: test with interfaces instead of protocols!
 (defmacro gen-eval-node
   ([m body] `(with-meta (gen-eval-node ~body) ~m))
   ([body] `(reify EvalNode (evalme [_ ~'&b] (let [~(quote #^objects &b) ~'&b] ~body)))))
@@ -312,13 +301,15 @@
         (apply call-factory form-meta args)
         (invoke-node form-meta f args)))))
 
-(defmethod seq->eval-node 'quote seq-eval-quote [_ _ [_ quoted]] (gen-eval-node {::constant? true} quoted))
+(defn- constant-node [value] (gen-eval-node {::constant? true} value))
 
-(defmethod seq->eval-node 'if seq-eval-if [&a recur-indices [_ condition then else]]
+(defmethod seq->eval-node 'quote seq-eval-quote [_ _ [_ quoted]] (constant-node quoted))
+
+(defmethod seq->eval-node 'if seq-eval-if [&a recur-indices [_ condition then else-form]]
   (let [condition (->eval-node &a recur-indices condition)
         then      (->eval-node &a recur-indices then)
-        else      (->eval-node &a recur-indices else)]
-    (if else ;; shortcut: if else branch is missing then no need to call
+        else      (->eval-node &a recur-indices else-form)]
+    (if (some? else-form) ;; shortcut: if else branch is missing then no need to call
       (gen-eval-node (if (evalme condition &b) (evalme then &b) (evalme else &b)))
       (gen-eval-node (if (evalme condition &b) (evalme then &b))))))
 
@@ -465,7 +456,7 @@
                                                                       (range))
                                                     recur-indices (mapv iden->idx (::symbol-loop (meta def)))]]
                                           [arity (->eval-node iden->idx recur-indices (list* 'do bodies))]))
-        meta-node                 (->eval-node iden->idx nil (::meta-exp (meta form)))]
+        meta-node                 (some->> (::meta-exp (meta form)) (->eval-node iden->idx nil))]
     (cond-> (make-fn-body fname symbol-used arity->body-node arity->symbols-introduced iden->idx vararg-arity)
       meta-node (-> (evalme &b) (with-meta (evalme meta-node &b)) (gen-eval-node)))))
 
@@ -589,7 +580,9 @@
         (let [target (->eval-node &a nil target)]
           (case field
             nth ;; very common in let* forms
-            (gen-eval-node (nth (evalme target &b) (evalme arg1 &b) (evalme arg2 &b)))
+            (if arg2
+              (gen-eval-node (nth (evalme target &b) (evalme arg1 &b) (evalme arg2 &b)))
+              (gen-eval-node (nth (evalme target &b) (evalme arg1 &b))))
 
             equals
             (gen-eval-node (.equals ^Object (evalme target &b) (evalme arg1 &b)))
@@ -622,8 +615,9 @@
                              xs)
         bodies         (remove (fn [x] (and (seq? x) ('#{finally catch} (first x)))) xs)
         body-node      (seq->eval-node iden->idx recur-indices (list* 'do bodies))
-        finally-node (some (fn [x] (when (and (seq? x) (= 'finally (first x)))
-                                     (->eval-node iden->idx nil (list* 'do (next x))))) xs)]
+        finally-node (or (some (fn [x] (when (and (seq? x) (= 'finally (first x)))
+                                         (->eval-node iden->idx nil (list* 'do (next x))))) xs)
+                         (constant-node nil))]
     (gen-eval-node
      (try (evalme body-node &b)
           (catch Throwable t
@@ -656,30 +650,19 @@
           (let [cls (resolve expr)] (gen-eval-node cls))
           (throw (ex-info (str "Cannot resolve symbol! " expr) {:symbol expr})))))))
 
-(defn- constant-node? [node]
-  (or (nil? node)
-      (number? node)
-      (boolean? node)
-      (char? node)
-      (string? node)
-      (instance? java.util.regex.Pattern node)
-      (keyword? node)
-      (map? node)
-      (set? node)
-      (vector? node)
-      (::constant? (meta node))))
+(defn- constant-node? [node] (boolean (::constant? (meta node))))
 
 (defn- coll->eval-node [fmap sym->iden expr]
   (let [elem-nodes (into [] (fmap (partial ->eval-node sym->iden nil)) expr)
         init       (empty expr)
-        meta-node  (->eval-node sym->iden nil (::meta-exp (meta expr)))]
+        meta-node  (some->> (::meta-exp (meta expr)) (->eval-node sym->iden nil))]
     (cond
       meta-node
       (gen-eval-node (with-meta (into init (fmap #(evalme % &b)) elem-nodes)
                                 (evalme meta-node &b)))
 
       (every? constant-node? (if (map? expr) (mapcat identity elem-nodes) elem-nodes))
-      (into init (fmap #(evalme % nil)) elem-nodes)
+      (constant-node (into init (fmap #(evalme % nil)) elem-nodes))
 
       :else
       (gen-eval-node (into init (fmap #(evalme % &b)) elem-nodes)))))
@@ -692,7 +675,7 @@
         (set? expr)    (coll->eval-node map sym->iden expr)
         (vector? expr) (coll->eval-node map sym->iden expr)
         (symbol? expr) (sym->eval-node sym->iden expr)
-        :else          expr))
+        :else          (constant-node expr)))
 
 ;; Recursively walks macroexpanded code and adds meta information about var usage.
 ;; First arg: map from symbol to identity symbol.
