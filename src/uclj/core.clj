@@ -406,37 +406,45 @@
       (let [result (evalme body-node invocation-array)]
         (if (identical? ::recur result) (recur) result)))))
 
+(defn- copy-enclosed! [^objects dst ^objects src ^ints idxs]
+  (dotimes [i (alength idxs)]
+    (aset dst i (aget src (aget idxs i))))
+  dst)
+
+(defn- frame-size [enclosed-array-size syms]
+  (if syms (+ (count syms) enclosed-array-size) -1))
+
 ;; max-arity: [0-20)
 (defmacro ^:private make-fn-body-upto-arity [max-arity fname symbol-used new-idx->old-idx arity->body-node arity->symbols-introduced]
   (assert (and (integer? max-arity) (symbol? symbol-used)))
   (let [arities     (range (inc max-arity))
         body-syms   (mapv #(gensym (str "body" %)) arities)
-        sym-syms    (mapv #(gensym (str "syms" %)) arities)
-        [body-vararg body-vararg-syms rest-arg inv] (repeatedly 4 gensym)
-        make-arity  (fn [params set-args body-sym syms-sym]
+        size-syms   (mapv #(gensym (str "size" %)) arities)
+        [body-vararg size-vararg rest-arg inv] (repeatedly 4 gensym)
+        make-arity  (fn [params set-args body-sym size-sym]
                       `(~params
-                        (assert ~syms-sym "Called with too many parameters!")
-                        (let [~inv (java.util.Arrays/copyOf ~'enclosed-array (+ (count ~syms-sym) ~'enclosed-array-size))]
+                        (assert (not (neg? ~size-sym)) "Called with too many parameters!")
+                        (let [~inv (java.util.Arrays/copyOf ~'enclosed-array ~size-sym)]
                           ~@(map-indexed (fn [j arg] `(aset ~inv (+ ~j ~'enclosed-array-size) ~arg)) set-args)
                           (eval-fn-body ~'err-meta ~body-sym ~inv))))
         vararg-args (vec (repeatedly max-arity gensym))]
     `(let [~'enclosed-array-size (int (if ~fname (inc (count ~symbol-used)) (count ~symbol-used)))
            ~body-vararg          (:variadic ~arity->body-node)
-           ~body-vararg-syms     (:variadic ~arity->symbols-introduced)
+           ~size-vararg          (int (frame-size ~'enclosed-array-size (:variadic ~arity->symbols-introduced)))
            ~'err-meta            {:fn (or ~fname "fn$anonymous") :ns *ns*}
            ~body-syms            (map ~arity->body-node (range))
-           ~sym-syms             (map ~arity->symbols-introduced (range))]
+           ~size-syms            (map (fn [k#] (frame-size ~'enclosed-array-size (~arity->symbols-introduced k#))) (range))
+           ~@(mapcat (fn [s] [s `(int ~s)]) size-syms)]
        (gen-eval-node
-         (let [~'enclosed-array (object-array ~'enclosed-array-size)]
-           (reduce-kv (fn [_# new-idx# old-idx#] (aset ~'enclosed-array new-idx# (aget ~'&b old-idx#))) nil ~new-idx->old-idx)
+         (let [~(with-meta 'enclosed-array {:tag 'objects}) (copy-enclosed! (object-array ~'enclosed-array-size) ~'&b ~new-idx->old-idx)]
            (doto (fn ~@(for [i arities :let [args (vec (repeatedly i gensym))]]
-                         (make-arity args args (body-syms i) (sym-syms i)))
-                     ~(make-arity (conj vararg-args '& rest-arg) (conj vararg-args rest-arg) body-vararg body-vararg-syms))
+                         (make-arity args args (body-syms i) (size-syms i)))
+                     ~(make-arity (conj vararg-args '& rest-arg) (conj vararg-args rest-arg) body-vararg size-vararg))
              (cond->> ~fname (aset #^objects ~'enclosed-array (dec ~'enclosed-array-size)))))))))
 
 
 (defn- make-fn-body [fname symbol-used arity->body-node arity->symbols-introduced iden->idx vararg-arity]
-  (let [new-idx->old-idx (not-empty (mapv iden->idx symbol-used))]
+  (let [new-idx->old-idx (int-array (map iden->idx symbol-used))]
     #eval `(case (int (apply max (or ~'vararg-arity 0) (keys (dissoc ~'arity->body-node :variadic))))
              ~@(mapcat seq (for [i (range 19)]
                              [i (list 'do (list 'make-fn-body-upto-arity i 'fname 'symbol-used 'new-idx->old-idx 'arity->body-node 'arity->symbols-introduced))])))))
@@ -491,10 +499,11 @@
                    (mapcat seq
                            (for [i (range (inc max-let-bindings))]
                              [(* 2 i)
-                              `(gen-eval-node
-                                (do ~@(for [i (range i)]
-                                        `(aset ~'&b ~(idx-symbols i) (evalme ~(node-symbols i) ~'&b)))
-                                    (evalme ~'body-node ~'&b)))])))))))
+                              `(let [~@(mapcat (fn [s] [s `(int ~s)]) (take i idx-symbols))]
+                                 (gen-eval-node
+                                  (do ~@(for [i (range i)]
+                                          `(aset ~'&b ~(idx-symbols i) (evalme ~(node-symbols i) ~'&b)))
+                                      (evalme ~'body-node ~'&b))))])))))))
 
 (def ^:const max-loop-bindings 24)
 (defmethod seq->eval-node 'loop* seq-eval-loop [iden->idx _ [_ bindings & bodies :as def]]
@@ -511,7 +520,8 @@
                          (for [i (range (inc max-loop-bindings))]
                            [(* 2 i)
                             `(let [[~@(take i node-symbols)] ~'bindings-nodes
-                                   [~@(take i idx-symbols)]  ~'recur-indices]
+                                   [~@(take i idx-symbols)]  ~'recur-indices
+                                   ~@(mapcat (fn [s] [s `(int ~s)]) (take i idx-symbols))]
                                (gen-eval-node
                                 (do ~@(for [i (range i)]
                                         `(aset ~'&b ~(idx-symbols i) (evalme ~(node-symbols i) ~'&b)))
@@ -546,7 +556,8 @@
                        (for [i (range max-loop-bindings)]
                          [i
                           `(let [[~@(take i node-symbols)]  (map (partial ->eval-node ~'iden->idx nil) ~'values)
-                                 [~@(take i index-symbols)] ~'recur-indices]
+                                 [~@(take i index-symbols)] ~'recur-indices
+                                 ~@(mapcat (fn [s] [s `(int ~s)]) (take i index-symbols))]
                              (gen-eval-node
                               (let [~@(interleave (take i node-symbols) (for [n node-symbols] (list 'evalme n '&b)))]
                                 ~@(map (partial list 'aset '&b) (take i index-symbols) (take i node-symbols))
