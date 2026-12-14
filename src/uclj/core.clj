@@ -382,20 +382,28 @@
       (doto cls (->> (.importClass *ns*))) ;; nincs hozzaadva :scream:
       (throw (new RuntimeException "Cannot import class.")))))
 
+(defn- gen-fn-form [n fixed-body variadic-body]
+  (let [as (vec (repeatedly n gensym))
+        r  (gensym "rest")]
+    `(fn ~@(for [i (range (inc n)) :let [ps (subvec as 0 i)]] `(~ps ~(fixed-body ps)))
+         ([~@as & ~r] ~(variadic-body as r)))))
+
 (defmethod seq->eval-node 'letfn* seq-eval-letfn [iden->idx recur-indices [_ bindings & bodies :as form]]
-  (let [promises (for [[k f] (partition 2 bindings)
-                       :let [v (volatile! nil)]]
+  (let [promises (for [[k f] (partition 2 bindings)]
                    [(-> k meta ::symbol-identity iden->idx int)
-                    (->eval-node iden->idx nil f)
-                    (fn [x] (vreset! v x))
-                    (fn [& args] (apply @v args))])
+                    (->eval-node iden->idx nil f)])
         body-node (->eval-node iden->idx recur-indices (list* 'do bodies))]
     (gen-eval-node
-     (do (doseq [[idx _ _ afn] promises]
-           (aset &b idx afn))
-         (doseq [[_ node deliver _] promises]
-           (deliver (evalme node &b)))
-         (evalme body-node &b)))))
+     (let [vs (mapv (fn [[idx]]
+                      (let [v (volatile! nil)]
+                        (aset &b idx #eval (gen-fn-form 20
+                                                        (fn [ps] `(.invoke ^clojure.lang.IFn @~'v ~@ps))
+                                                        (fn [as r] `(apply @~'v ~@as ~r))))
+                        v))
+                    promises)]
+       (doseq [[[idx node] v] (map vector promises vs)]
+         (aset &b idx (vreset! v (evalme node &b))))
+       (evalme body-node &b)))))
 
 (defn- eval-fn-body [err-meta body-node invocation-array]
   (with-err-report err-meta
@@ -417,14 +425,12 @@
   (let [arities     (range (inc max-arity))
         body-syms   (mapv #(gensym (str "body" %)) arities)
         size-syms   (mapv #(gensym (str "size" %)) arities)
-        [body-vararg size-vararg rest-arg inv] (repeatedly 4 gensym)
-        make-arity  (fn [params set-args body-sym size-sym]
-                      `(~params
-                        (assert (not (neg? ~size-sym)) "Called with too many parameters!")
-                        (let [~inv (java.util.Arrays/copyOf ~'enclosed-array ~size-sym)]
-                          ~@(map-indexed (fn [j arg] `(aset ~inv (+ ~j ~'enclosed-array-size) ~arg)) set-args)
-                          (eval-fn-body ~'err-meta ~body-sym ~inv))))
-        vararg-args (vec (repeatedly max-arity gensym))]
+        [body-vararg size-vararg inv] (repeatedly 3 gensym)
+        make-arity-body (fn [set-args body-sym size-sym]
+                          `(do (assert (not (neg? ~size-sym)) "Called with too many parameters!")
+                               (let [~inv (java.util.Arrays/copyOf ~'enclosed-array ~size-sym)]
+                                 ~@(map-indexed (fn [j arg] `(aset ~inv (+ ~j ~'enclosed-array-size) ~arg)) set-args)
+                                 (eval-fn-body ~'err-meta ~body-sym ~inv))))]
     `(let [~'enclosed-array-size (int (if ~fname (inc (count ~symbol-used)) (count ~symbol-used)))
            ~body-vararg          (:variadic ~arity->body-node)
            ~size-vararg          (int (frame-size ~'enclosed-array-size (:variadic ~arity->symbols-introduced)))
@@ -434,9 +440,9 @@
            ~@(mapcat (fn [s] [s `(int ~s)]) size-syms)]
        (gen-eval-node
          (let [~(with-meta 'enclosed-array {:tag 'objects}) (copy-enclosed! (object-array ~'enclosed-array-size) ~'&b ~new-idx->old-idx)]
-           (doto (fn ~@(for [i arities :let [args (vec (repeatedly i gensym))]]
-                         (make-arity args args (body-syms i) (size-syms i)))
-                     ~(make-arity (conj vararg-args '& rest-arg) (conj vararg-args rest-arg) body-vararg size-vararg))
+           (doto ~(gen-fn-form max-arity
+                               (fn [ps] (make-arity-body ps (body-syms (count ps)) (size-syms (count ps))))
+                               (fn [as r] (make-arity-body (conj as r) body-vararg size-vararg)))
              (cond->> ~fname (aset #^objects ~'enclosed-array (dec ~'enclosed-array-size)))))))))
 
 
