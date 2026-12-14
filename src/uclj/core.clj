@@ -265,6 +265,17 @@
           (vec (interleave let-vars let-vals))
           (apply body-fn let-vars))))
 
+(defn- invoke-node [form-meta f args]
+  (let [[a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15] args]
+    #eval `(case (count ~'args)
+             ~@(let [a-symbol #(symbol (str 'a %))]
+                 (mapcat seq (for [i (range 16)]
+                               [i (list 'gen-eval-node
+                                        (gen-let-form (cons (with-meta '(evalme f &b) {:tag 'clojure.lang.IFn}) (for [j (range 1 (inc i))] (list 'evalme (a-symbol j) '&b)))
+                                                      (fn [f & as] (list 'with-err-report 'form-meta (list* '.invoke f as)))))])))
+             ;; else
+             (gen-eval-node (apply (evalme ~'f ~'&b) (mapv (fn [e#] (evalme e# ~'&b)) ~'args))))))
+
 ;; invocation of core functions is inlined for all arities
 (def clojure-core-inlined-fns
   #eval `(hash-map
@@ -283,10 +294,9 @@
                                 (symbol (str (name (symbol v)) "-inlined"))
                                 (for [args arglists]
                                   (if (= 'variadic (last args))
-                                    ;; TODO: also add to variadic calls!
-                                    (list (vec (cons +meta args)) (list 'gen-eval-node (concat ['clojure.core/apply (symbol v)]
-                                                                                               (for [a (butlast (butlast args))] (list 'evalme a '&b))
-                                                                                               [(list 'clojure.core/for [(last args) (last args)] (list 'evalme (last args) '&b))])))
+                                    ;; variadic: invoke directly with the actual number of arguments instead of apply
+                                    (list (vec (cons +meta args)) (list 'invoke-node +meta (list 'gen-eval-node (symbol v))
+                                                                        (list* 'clojure.core/list* (concat (butlast (butlast args)) [(last args)]))))
                                     (list (vec (cons +meta args)) (list 'gen-eval-node
                                                                         (gen-let-form (for [a args] (list 'evalme a '&b))
                                                                                       (fn [& arg-forms] (list 'with-err-report +meta (list* (symbol v) arg-forms)))))))))]))))
@@ -295,20 +305,12 @@
   (if (empty? s)
     (gen-eval-node ())
     (let [[f & args :as f+arglists] (map (partial ->eval-node &a nil) s)
-          [a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15] args ;; TODO: unroll with template!
           form-meta (::source-meta (meta s))
           form-meta (when form-meta (assoc form-meta :file *file*))]
       (dorun args)
       (if-let [call-factory (clojure-core-inlined-fns (::var (meta f)))]
         (apply call-factory form-meta args)
-        #eval `(case (count ~'args)
-                 ~@(let [a-symbol #(symbol (str 'a %))]
-                     (mapcat seq (for [i (range 16)]
-                                   [i (list 'gen-eval-node
-                                            (gen-let-form (cons (with-meta '(evalme f &b) {:tag 'clojure.lang.IFn}) (for [j (range 1 (inc i))] (list 'evalme (a-symbol j) '&b)))
-                                                          (fn [f & as] (list 'with-err-report 'form-meta (list* '.invoke f as)))))])))
-                 ;; else
-                 (gen-eval-node (apply (evalme ~'f ~'&b) (for [e# ~'args] (evalme e# ~'&b)))))))))
+        (invoke-node form-meta f args)))))
 
 (defmethod seq->eval-node 'quote seq-eval-quote [_ _ [_ quoted]] (gen-eval-node {::constant? true} quoted))
 
@@ -782,7 +784,7 @@
                                              (into (set (mapcat (comp ::symbol-introduced meta) bodies))))
                      ::symbol-loop       symbol-loop
                      #_(set (keys new-acc-1))}))
-        meta-map (-> (meta fn-expression) (dissoc :line :column :file) (not-empty))
+        meta-map (-> (meta fn-expression) (dissoc :line :column :file :rettag) (not-empty))
         meta-exp (enhance-code sym->iden meta-map)]
     (with-meta (if fname (list* 'fn* fname fbodies) (list* 'fn* fbodies))
       ;; symbol-introduced is nil because it is a new closure!
