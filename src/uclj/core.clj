@@ -872,12 +872,12 @@
             (newline)
             (print " at ") 
             (if-let [e (first st)]
-              (stacktrace/print-trace-element e)
+              (#'stacktrace/print-trace-element e)
               (print "[empty stack trace]"))
             (newline)
             (doseq [e (rest st)]
               (print "    ")
-              (stacktrace/print-trace-element e)
+              (#'stacktrace/print-trace-element e)
               (newline)))
         (old-print-stack-trace tr n)))))
 
@@ -885,7 +885,8 @@
  `(try ~body
     (catch Throwable ~'t
       (binding [*out* *err*]
-        (stacktrace/print-stack-trace ~'t)
+        ;; through the var: direct linking would skip the override above
+        (#'stacktrace/print-stack-trace ~'t)
         (flush))
       ~(if (int? exit-code) `(System/exit ~exit-code) exit-code))))
 

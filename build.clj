@@ -30,7 +30,8 @@
     (b/compile-clj {:basis      basis
                     :src-dirs   ["src"]
                     :class-dir  class-dir
-                    :ns-compile '[uclj.core]})
+                    :ns-compile '[uclj.core]
+                    :compile-opts {:direct-linking true}})
     (b/uber {:class-dir class-dir
              :uber-file jar-file
              :basis     basis
